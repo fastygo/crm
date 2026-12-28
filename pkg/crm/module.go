@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fastygo/crm/pkg/schema"
 	"github.com/fastygo/server/pkg/domain"
 	"github.com/fastygo/server/pkg/ports"
 	"github.com/fastygo/server/pkg/service"
@@ -16,33 +15,53 @@ import (
 
 var _ ports.Module = (*Module)(nil)
 
-// TimelineEntry is a unified audit/activity/task item returned by crm.timeline.list.
+// TimelineEntry is a unified chronological item aggregated across configured TimelineSources.
 type TimelineEntry struct {
-	Kind      string `json:"kind"` // "activity" | "task" | "audit"
+	Kind      string `json:"kind"`
 	ID        string `json:"id"`
 	Timestamp string `json:"timestamp"`
 	Summary   string `json:"summary"`
 }
 
-// Module implements fastygo/server's ports.Module for agnostic CRM workflows.
+// Module implements fastygo/server's ports.Module for schema-agnostic CRM/workflow automation.
 type Module struct {
-	svc       *service.CoreService
-	pipelines map[string]Pipeline
+	svc             *service.CoreService
+	profile         WorkflowProfile
+	pipelines       map[string]Pipeline
+	defaultPipeline string
 }
 
-func NewModule(svc *service.CoreService, pipelines ...Pipeline) *Module {
-	pm := map[string]Pipeline{
-		"default": DefaultSalesPipeline(),
+// NewModule constructs a schema-agnostic CRM workflow module driven entirely by WorkflowProfile.
+func NewModule(svc *service.CoreService, profile WorkflowProfile, extraPipelines ...Pipeline) (*Module, error) {
+	p := profile.normalized()
+	if err := p.Validate(); err != nil {
+		return nil, err
 	}
-	for _, p := range pipelines {
-		if strings.TrimSpace(p.Name) != "" {
-			pm[p.Name] = p
+	pm := make(map[string]Pipeline)
+	defaultName := ""
+	for _, pl := range append(append([]Pipeline{}, p.Pipelines...), extraPipelines...) {
+		name := strings.TrimSpace(pl.Name)
+		if name == "" {
+			continue
 		}
+		if defaultName == "" {
+			defaultName = name
+		}
+		pm[name] = pl
 	}
-	return &Module{svc: svc, pipelines: pm}
+	if _, hasDefault := pm["default"]; hasDefault {
+		defaultName = "default"
+	}
+	return &Module{
+		svc:             svc,
+		profile:         p,
+		pipelines:       pm,
+		defaultPipeline: defaultName,
+	}, nil
 }
 
-func (m *Module) Name() string { return "crm" }
+func (m *Module) Name() string             { return "crm" }
+func (m *Module) Profile() WorkflowProfile { return m.profile }
 
 func (m *Module) Actions() map[string]ports.ActionHandler {
 	return map[string]ports.ActionHandler{
@@ -66,24 +85,32 @@ func (m *Module) ActionCapabilities() map[string]domain.Capability {
 
 func (m *Module) MCPTools() []ports.MCPToolSpec {
 	return []ports.MCPToolSpec{
-		{Name: "crm.intake.promote", Description: "Promote an intake item into a deduplicated contact and pipeline deal", RequiredCap: domain.CapRecordsWrite, Action: "crm.intake.promote"},
-		{Name: "crm.stage.transition", Description: "Move a CRM deal to a validated pipeline stage and trigger stage rules", RequiredCap: domain.CapRecordsWrite, Action: "crm.stage.transition"},
-		{Name: "crm.stale.scan", Description: "Find open CRM deals inactive beyond a threshold in days", RequiredCap: domain.CapRecordsRead, Action: "crm.stale.scan"},
-		{Name: "crm.timeline.list", Description: "List unified activities, tasks, and audit events for a deal", RequiredCap: domain.CapRecordsRead, Action: "crm.timeline.list"},
+		{Name: "crm.intake.promote", Description: "Promote an intake record into the configured workflow collection", RequiredCap: domain.CapRecordsWrite, Action: "crm.intake.promote"},
+		{Name: "crm.stage.transition", Description: "Move a workflow record to a validated pipeline stage and trigger stage rules", RequiredCap: domain.CapRecordsWrite, Action: "crm.stage.transition"},
+		{Name: "crm.stale.scan", Description: "Find open workflow records inactive beyond a threshold in days", RequiredCap: domain.CapRecordsRead, Action: "crm.stale.scan"},
+		{Name: "crm.timeline.list", Description: "List unified chronological entries for a workflow record", RequiredCap: domain.CapRecordsRead, Action: "crm.timeline.list"},
 	}
 }
 
 func (m *Module) handleIntakeBind(ctx context.Context, req ports.ActionRequest) (any, error) {
 	var in struct {
 		BindingName   string `json:"bindingName"`
+		Collection    string `json:"collection"`
 		HoneypotField string `json:"honeypotField"`
 	}
 	if err := json.Unmarshal(req.Input, &in); err != nil || strings.TrimSpace(in.BindingName) == "" {
 		return nil, fmt.Errorf("%w: bindingName is required", domain.ErrValidation)
 	}
+	col := strings.TrimSpace(in.Collection)
+	if col == "" {
+		col = m.profile.Intake.SourceCollection
+	}
+	if col == "" {
+		return nil, fmt.Errorf("%w: collection is required when intake.sourceCollection is unset", domain.ErrValidation)
+	}
 	b := domain.MutationBinding{
 		Name:          in.BindingName,
-		Collection:    schema.CollectionIntake,
+		Collection:    col,
 		HoneypotField: in.HoneypotField,
 	}
 	if err := m.svc.RegisterMutationBinding(ctx, req.Principal, req.DatasetID, b); err != nil {
@@ -93,159 +120,222 @@ func (m *Module) handleIntakeBind(ctx context.Context, req ports.ActionRequest) 
 }
 
 func (m *Module) handleIntakePromote(ctx context.Context, req ports.ActionRequest) (any, error) {
-	var in struct {
-		IntakeID string `json:"intakeId"`
-		Pipeline string `json:"pipeline"`
+	if strings.TrimSpace(m.profile.Intake.SourceCollection) == "" {
+		return nil, fmt.Errorf("%w: intake.sourceCollection is not configured in workflow profile", domain.ErrValidation)
 	}
-	if err := json.Unmarshal(req.Input, &in); err != nil || strings.TrimSpace(in.IntakeID) == "" {
+	var in struct {
+		IntakeID string         `json:"intakeId"`
+		SourceID string         `json:"sourceId"`
+		Pipeline string         `json:"pipeline"`
+		Extra    map[string]any `json:"extra"`
+	}
+	if err := json.Unmarshal(req.Input, &in); err != nil {
+		return nil, fmt.Errorf("%w: invalid intake.promote payload", domain.ErrValidation)
+	}
+	sourceID := strings.TrimSpace(in.IntakeID)
+	if sourceID == "" {
+		sourceID = strings.TrimSpace(in.SourceID)
+	}
+	if sourceID == "" {
 		return nil, fmt.Errorf("%w: intakeId is required", domain.ErrValidation)
 	}
-	pipeName := in.Pipeline
-	if pipeName == "" {
-		pipeName = "default"
-	}
-	pipe, ok := m.pipelines[pipeName]
-	if !ok {
-		return nil, fmt.Errorf("%w: unknown pipeline %q", domain.ErrValidation, pipeName)
-	}
 
-	intake, err := m.svc.GetRecord(ctx, req.Principal, req.DatasetID, schema.CollectionIntake, in.IntakeID)
+	pl, plName, err := m.resolvePipeline(in.Pipeline)
 	if err != nil {
 		return nil, err
 	}
-	if existingDealID, ok := intake.Data["promotedDealId"].(string); ok && existingDealID != "" {
-		deal, err := m.svc.GetRecord(ctx, req.Principal, req.DatasetID, schema.CollectionDeals, existingDealID)
-		return map[string]any{"deal": deal, "alreadyPromoted": true}, err
+
+	sourceRec, err := m.svc.GetRecord(ctx, req.Principal, req.DatasetID, m.profile.Intake.SourceCollection, sourceID)
+	if err != nil {
+		return nil, err
 	}
 
-	// Deduplicate contact by email if caller has PII read and email is present.
-	contactID := ""
-	email, _ := intake.Data["email"].(string)
-	phone, _ := intake.Data["phone"].(string)
-	contactName, _ := intake.Data["contactName"].(string)
-	if strings.TrimSpace(contactName) == "" {
-		contactName = fmt.Sprint(intake.Data["subject"])
-	}
-
-	if email != "" || phone != "" || contactName != "" {
-		contacts, err := m.svc.ListRecords(ctx, req.Principal, req.DatasetID, schema.CollectionContacts)
-		if err == nil && email != "" {
-			for _, c := range contacts {
-				if strings.EqualFold(fmt.Sprint(c.Data["email"]), email) {
-					contactID = c.ID
-					break
-				}
+	// Idempotent promotion: if already promoted, return existing target record.
+	if refField := m.profile.Intake.PromotedRefField; refField != "" {
+		if existingID := strings.TrimSpace(fmt.Sprint(sourceRec.Data[refField])); existingID != "" && existingID != "<nil>" {
+			target, err := m.svc.GetRecord(ctx, req.Principal, req.DatasetID, m.profile.Intake.TargetCollection, existingID)
+			if err == nil {
+				return map[string]any{"record": target, "idempotent": true}, nil
 			}
 		}
-		if contactID == "" {
-			cData := map[string]any{"name": contactName}
-			if email != "" {
-				cData["email"] = email
-			}
-			if phone != "" {
-				cData["phone"] = phone
-			}
-			c, err := m.svc.CreateRecord(ctx, req.Principal, req.DatasetID, schema.CollectionContacts, "", cData)
-			if err != nil {
-				return nil, err
-			}
-			contactID = c.ID
+	}
+
+	// Optional deduplication into secondary collection (e.g. contacts).
+	var dedupeID string
+	if dc := strings.TrimSpace(m.profile.Intake.DedupeCollection); dc != "" {
+		dedupeID, err = m.upsertDedupeRecord(ctx, req.Principal, req.DatasetID, sourceRec.Data)
+		if err != nil {
+			return nil, err
 		}
 	}
 
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
-	deal, err := m.svc.CreateRecord(ctx, req.Principal, req.DatasetID, schema.CollectionDeals, "", map[string]any{
-		"title":           fmt.Sprint(intake.Data["subject"]),
-		"pipeline":        pipe.Name,
-		"stage":           pipe.InitialStage,
-		"contactId":       contactID,
-		"sourceDatasetId": fmt.Sprint(intake.Data["sourceDatasetId"]),
-		"status":          "open",
-		"lastActivityAt":  nowStr,
-	})
+	targetData := map[string]any{}
+	for dstField, srcField := range m.profile.Intake.FieldMap {
+		if v, ok := sourceRec.Data[srcField]; ok && v != nil {
+			targetData[dstField] = v
+		}
+	}
+	for k, v := range in.Extra {
+		targetData[k] = v
+	}
+	if m.profile.Stage.PipelineField != "" {
+		targetData[m.profile.Stage.PipelineField] = plName
+	}
+	targetData[m.profile.Stage.StageField] = pl.InitialStage
+	if m.profile.Stage.StatusField != "" {
+		targetData[m.profile.Stage.StatusField] = m.profile.Stage.OpenStatus
+	}
+	if m.profile.Stage.ActivityField != "" {
+		targetData[m.profile.Stage.ActivityField] = nowStr
+	}
+	if dedupeID != "" && m.profile.Intake.TargetDedupeRefField != "" {
+		targetData[m.profile.Intake.TargetDedupeRefField] = dedupeID
+	}
+
+	targetRec, err := m.svc.CreateRecord(ctx, req.Principal, req.DatasetID, m.profile.Intake.TargetCollection, "", targetData)
 	if err != nil {
 		return nil, err
 	}
 
-	if _, err := m.svc.PatchRecord(ctx, req.Principal, req.DatasetID, schema.CollectionIntake, intake.ID, map[string]any{
-		"status":         "promoted",
-		"promotedDealId": deal.ID,
-	}, intake.Version); err != nil {
-		return nil, err
+	// Mark source record as promoted when configured.
+	if m.profile.Intake.SourceStatusField != "" || m.profile.Intake.PromotedRefField != "" {
+		updatedSource := cloneMap(sourceRec.Data)
+		if m.profile.Intake.SourceStatusField != "" {
+			updatedSource[m.profile.Intake.SourceStatusField] = m.profile.Intake.PromotedStatusValue
+		}
+		if m.profile.Intake.PromotedRefField != "" {
+			updatedSource[m.profile.Intake.PromotedRefField] = targetRec.ID
+		}
+		if _, err := m.svc.PatchRecord(ctx, req.Principal, req.DatasetID, m.profile.Intake.SourceCollection, sourceRec.ID, updatedSource, sourceRec.Version); err != nil {
+			return nil, err
+		}
 	}
 
-	m.appendAudit(ctx, req.Principal, req.DatasetID, deal.ID, "intake.promoted", "from="+intake.ID)
-	m.enqueueEvent(ctx, req.DatasetID, "crm.deal.created", map[string]any{
-		"dealId":          deal.ID,
-		"intakeId":        intake.ID,
-		"sourceDatasetId": intake.Data["sourceDatasetId"],
+	m.appendAudit(ctx, req.Principal, req.DatasetID, targetRec.ID, "intake.promoted", fmt.Sprintf("from %s:%s", m.profile.Intake.SourceCollection, sourceRec.ID))
+	m.enqueueEvent(ctx, req.DatasetID, "crm.intake.promoted", map[string]any{
+		"sourceId":   sourceRec.ID,
+		"recordId":   targetRec.ID,
+		"collection": m.profile.Intake.TargetCollection,
+		"dedupeId":   dedupeID,
 	})
-	return map[string]any{"deal": deal, "contactId": contactID, "alreadyPromoted": false}, nil
+
+	resp := map[string]any{
+		"record":     targetRec,
+		"idempotent": false,
+	}
+	if dedupeID != "" {
+		resp["dedupeId"] = dedupeID
+	}
+	return resp, nil
+}
+
+func (m *Module) upsertDedupeRecord(ctx context.Context, p domain.Principal, datasetID string, srcData map[string]any) (string, error) {
+	dc := m.profile.Intake.DedupeCollection
+	existing, err := m.svc.ListRecords(ctx, p, datasetID, dc)
+	if err != nil {
+		return "", err
+	}
+	// Build mapped dedupe fields from source record.
+	candidate := map[string]any{}
+	for dstField, srcField := range m.profile.Intake.DedupeFieldMap {
+		if v, ok := srcData[srcField]; ok && v != nil && strings.TrimSpace(fmt.Sprint(v)) != "" {
+			candidate[dstField] = v
+		}
+	}
+	for _, rec := range existing {
+		for _, matchField := range m.profile.Intake.DedupeMatchFields {
+			want := strings.ToLower(strings.TrimSpace(fmt.Sprint(candidate[matchField])))
+			have := strings.ToLower(strings.TrimSpace(fmt.Sprint(rec.Data[matchField])))
+			if want != "" && want != "<nil>" && want == have {
+				return rec.ID, nil
+			}
+		}
+	}
+	if m.profile.Intake.DedupeFallbackName != "" {
+		if cur, ok := candidate["name"]; !ok || strings.TrimSpace(fmt.Sprint(cur)) == "" {
+			candidate["name"] = m.profile.Intake.DedupeFallbackName
+		}
+	}
+	created, err := m.svc.CreateRecord(ctx, p, datasetID, dc, "", candidate)
+	if err != nil {
+		return "", err
+	}
+	return created.ID, nil
 }
 
 func (m *Module) handleStageTransition(ctx context.Context, req ports.ActionRequest) (any, error) {
 	var in struct {
-		DealID  string         `json:"dealId"`
-		ToStage string         `json:"toStage"`
-		Version int64          `json:"version"`
-		Patch   map[string]any `json:"patch"`
+		RecordID string         `json:"recordId"`
+		DealID   string         `json:"dealId"` // backward-compatible alias
+		ToStage  string         `json:"toStage"`
+		Version  int64          `json:"version"`
+		Patch    map[string]any `json:"patch"`
 	}
-	if err := json.Unmarshal(req.Input, &in); err != nil || in.DealID == "" || in.ToStage == "" {
-		return nil, fmt.Errorf("%w: dealId and toStage are required", domain.ErrValidation)
+	if err := json.Unmarshal(req.Input, &in); err != nil {
+		return nil, fmt.Errorf("%w: invalid stage.transition payload", domain.ErrValidation)
 	}
-	deal, err := m.svc.GetRecord(ctx, req.Principal, req.DatasetID, schema.CollectionDeals, in.DealID)
+	recID := strings.TrimSpace(in.RecordID)
+	if recID == "" {
+		recID = strings.TrimSpace(in.DealID)
+	}
+	if recID == "" || strings.TrimSpace(in.ToStage) == "" {
+		return nil, fmt.Errorf("%w: recordId and toStage are required", domain.ErrValidation)
+	}
+
+	rec, err := m.svc.GetRecord(ctx, req.Principal, req.DatasetID, m.profile.Stage.Collection, recID)
 	if err != nil {
 		return nil, err
 	}
-	pipeName := fmt.Sprint(deal.Data["pipeline"])
-	pipe, ok := m.pipelines[pipeName]
-	if !ok {
-		pipe = m.pipelines["default"]
+	plName := ""
+	if m.profile.Stage.PipelineField != "" {
+		plName = strings.TrimSpace(fmt.Sprint(rec.Data[m.profile.Stage.PipelineField]))
+		if plName == "<nil>" {
+			plName = ""
+		}
 	}
-
-	merged := make(map[string]any, len(deal.Data)+len(in.Patch)+2)
-	for k, v := range deal.Data {
-		merged[k] = v
-	}
-	for k, v := range in.Patch {
-		merged[k] = v
-	}
-	fromStage := fmt.Sprint(deal.Data["stage"])
-	if err := pipe.ValidateTransition(fromStage, in.ToStage, merged); err != nil {
-		return nil, err
-	}
-
-	patch := make(map[string]any, len(in.Patch)+3)
-	for k, v := range in.Patch {
-		patch[k] = v
-	}
-	patch["stage"] = in.ToStage
-	patch["lastActivityAt"] = time.Now().UTC().Format(time.RFC3339Nano)
-	if termStatus, isTerm := pipe.TerminalStages[in.ToStage]; isTerm {
-		patch["status"] = termStatus
-	} else {
-		patch["status"] = "open"
-	}
-
-	ver := in.Version
-	if ver == 0 {
-		ver = deal.Version
-	}
-	updated, err := m.svc.PatchRecord(ctx, req.Principal, req.DatasetID, schema.CollectionDeals, deal.ID, patch, ver)
+	pl, _, err := m.resolvePipeline(plName)
 	if err != nil {
 		return nil, err
 	}
 
-	m.appendAudit(ctx, req.Principal, req.DatasetID, deal.ID, "stage.transition", fromStage+"->"+in.ToStage)
-	m.enqueueEvent(ctx, req.DatasetID, "crm.stage.changed", map[string]any{
-		"dealId": deal.ID,
-		"from":   fromStage,
-		"to":     in.ToStage,
-	})
-	for _, rule := range pipe.RulesForStage(in.ToStage) {
+	data := cloneMap(rec.Data)
+	for k, v := range in.Patch {
+		data[k] = v
+	}
+	fromStage := fmt.Sprint(rec.Data[m.profile.Stage.StageField])
+	if err := pl.ValidateTransition(fromStage, in.ToStage, data); err != nil {
+		return nil, err
+	}
+
+	data[m.profile.Stage.StageField] = in.ToStage
+	if m.profile.Stage.StatusField != "" {
+		if terminalStatus, isTerminal := pl.TerminalStages[in.ToStage]; isTerminal {
+			data[m.profile.Stage.StatusField] = terminalStatus
+		} else {
+			data[m.profile.Stage.StatusField] = m.profile.Stage.OpenStatus
+		}
+	}
+	if m.profile.Stage.ActivityField != "" {
+		data[m.profile.Stage.ActivityField] = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+
+	expected := in.Version
+	if expected == 0 {
+		expected = rec.Version
+	}
+	updated, err := m.svc.PatchRecord(ctx, req.Principal, req.DatasetID, m.profile.Stage.Collection, rec.ID, data, expected)
+	if err != nil {
+		return nil, err
+	}
+
+	m.appendAudit(ctx, req.Principal, req.DatasetID, updated.ID, "stage.transition", fmt.Sprintf("%s -> %s", fromStage, in.ToStage))
+	for _, rule := range pl.RulesForStage(in.ToStage) {
 		m.enqueueEvent(ctx, req.DatasetID, rule.JobTopic, map[string]any{
-			"dealId": deal.ID,
-			"stage":  in.ToStage,
+			"recordId":   updated.ID,
+			"collection": m.profile.Stage.Collection,
+			"fromStage":  fromStage,
+			"toStage":    in.ToStage,
 		})
 	}
 	return updated, nil
@@ -253,86 +343,95 @@ func (m *Module) handleStageTransition(ctx context.Context, req ports.ActionRequ
 
 func (m *Module) handleStaleScan(ctx context.Context, req ports.ActionRequest) (any, error) {
 	var in struct {
-		StaleDays  int  `json:"staleDays"`
-		EmitEvents bool `json:"emitEvents"`
+		OlderThanDays int `json:"olderThanDays"`
 	}
-	_ = json.Unmarshal(req.Input, &in)
-	if in.StaleDays <= 0 {
-		in.StaleDays = 7
+	if err := json.Unmarshal(req.Input, &in); err != nil || in.OlderThanDays <= 0 {
+		return nil, fmt.Errorf("%w: olderThanDays must be > 0", domain.ErrValidation)
 	}
-	cutoff := time.Now().UTC().Add(-time.Duration(in.StaleDays) * 24 * time.Hour)
+	cutoff := time.Now().UTC().Add(-time.Duration(in.OlderThanDays) * 24 * time.Hour)
 
-	deals, err := m.svc.ListRecords(ctx, req.Principal, req.DatasetID, schema.CollectionDeals)
+	records, err := m.svc.ListRecords(ctx, req.Principal, req.DatasetID, m.profile.Stage.Collection)
 	if err != nil {
 		return nil, err
 	}
-	stale := make([]domain.Record, 0)
-	for _, d := range deals {
-		if fmt.Sprint(d.Data["status"]) != "open" {
-			continue
-		}
-		lastStr := fmt.Sprint(d.Data["lastActivityAt"])
-		lastTime, err := time.Parse(time.RFC3339Nano, lastStr)
-		if err != nil {
-			lastTime = d.UpdatedAt
-		}
-		if lastTime.Before(cutoff) {
-			stale = append(stale, d)
-			if in.EmitEvents {
-				m.enqueueEvent(ctx, req.DatasetID, "crm.deal.stale", map[string]any{
-					"dealId":    d.ID,
-					"staleDays": in.StaleDays,
-				})
+	var stale []domain.Record
+	for _, r := range records {
+		if m.profile.Stage.StatusField != "" {
+			if m.profile.isClosedStatus(fmt.Sprint(r.Data[m.profile.Stage.StatusField])) {
+				continue
 			}
 		}
+		lastAt := r.UpdatedAt
+		if m.profile.Stage.ActivityField != "" {
+			if raw, ok := r.Data[m.profile.Stage.ActivityField]; ok && raw != nil {
+				if parsed, err := time.Parse(time.RFC3339Nano, fmt.Sprint(raw)); err == nil {
+					lastAt = parsed
+				}
+			}
+		}
+		if lastAt.Before(cutoff) {
+			stale = append(stale, r)
+		}
 	}
-	sort.Slice(stale, func(i, j int) bool { return stale[i].ID < stale[j].ID })
-	return map[string]any{"staleDays": in.StaleDays, "count": len(stale), "deals": stale}, nil
+	return map[string]any{
+		"collection":    m.profile.Stage.Collection,
+		"olderThanDays": in.OlderThanDays,
+		"staleCount":    len(stale),
+		"records":       stale,
+	}, nil
 }
 
 func (m *Module) handleTimelineList(ctx context.Context, req ports.ActionRequest) (any, error) {
 	var in struct {
-		DealID string `json:"dealId"`
+		RecordID string `json:"recordId"`
+		DealID   string `json:"dealId"` // backward-compatible alias
 	}
-	if err := json.Unmarshal(req.Input, &in); err != nil || strings.TrimSpace(in.DealID) == "" {
-		return nil, fmt.Errorf("%w: dealId is required", domain.ErrValidation)
+	if err := json.Unmarshal(req.Input, &in); err != nil {
+		return nil, fmt.Errorf("%w: invalid timeline.list payload", domain.ErrValidation)
 	}
-	entries := make([]TimelineEntry, 0)
+	recID := strings.TrimSpace(in.RecordID)
+	if recID == "" {
+		recID = strings.TrimSpace(in.DealID)
+	}
+	if recID == "" {
+		return nil, fmt.Errorf("%w: recordId is required", domain.ErrValidation)
+	}
 
-	if acts, err := m.svc.ListRecords(ctx, req.Principal, req.DatasetID, schema.CollectionActivities); err == nil {
-		for _, a := range acts {
-			if fmt.Sprint(a.Data["dealId"]) == in.DealID {
-				entries = append(entries, TimelineEntry{
-					Kind:      "activity",
-					ID:        a.ID,
-					Timestamp: fmt.Sprint(a.Data["occurredAt"]),
-					Summary:   fmt.Sprintf("[%s] %s", a.Data["kind"], a.Data["body"]),
-				})
-			}
+	var entries []TimelineEntry
+	for _, src := range m.profile.TimelineSources {
+		if strings.TrimSpace(src.Collection) == "" {
+			continue
 		}
-	}
-	if tasks, err := m.svc.ListRecords(ctx, req.Principal, req.DatasetID, schema.CollectionTasks); err == nil {
-		for _, t := range tasks {
-			if fmt.Sprint(t.Data["dealId"]) == in.DealID {
-				entries = append(entries, TimelineEntry{
-					Kind:      "task",
-					ID:        t.ID,
-					Timestamp: t.CreatedAt.UTC().Format(time.RFC3339Nano),
-					Summary:   fmt.Sprint(t.Data["title"]),
-				})
-			}
+		recs, err := m.svc.ListRecords(ctx, req.Principal, req.DatasetID, src.Collection)
+		if err != nil {
+			continue
 		}
-	}
-	if audits, err := m.svc.ListRecords(ctx, req.Principal, req.DatasetID, schema.CollectionAuditLog); err == nil {
-		for _, au := range audits {
-			if fmt.Sprint(au.Data["entityId"]) == in.DealID {
-				entries = append(entries, TimelineEntry{
-					Kind:      "audit",
-					ID:        au.ID,
-					Timestamp: fmt.Sprint(au.Data["recordedAt"]),
-					Summary:   fmt.Sprintf("%s (%s)", au.Data["action"], au.Data["details"]),
-				})
+		for _, r := range recs {
+			if fmt.Sprint(r.Data[src.RefField]) != recID {
+				continue
 			}
+			ts := r.CreatedAt.UTC().Format(time.RFC3339Nano)
+			if src.TimeField != "" {
+				if raw, ok := r.Data[src.TimeField]; ok && raw != nil && strings.TrimSpace(fmt.Sprint(raw)) != "" {
+					ts = fmt.Sprint(raw)
+				}
+			}
+			summary := fmt.Sprint(r.Data[src.SummaryField])
+			if src.DetailField != "" {
+				if det, ok := r.Data[src.DetailField]; ok && det != nil && strings.TrimSpace(fmt.Sprint(det)) != "" {
+					summary = fmt.Sprintf("%s (%s)", summary, det)
+				}
+			}
+			kind := src.Kind
+			if kind == "" {
+				kind = src.Collection
+			}
+			entries = append(entries, TimelineEntry{
+				Kind:      kind,
+				ID:        r.ID,
+				Timestamp: ts,
+				Summary:   summary,
+			})
 		}
 	}
 
@@ -342,16 +441,30 @@ func (m *Module) handleTimelineList(ctx context.Context, req ports.ActionRequest
 		}
 		return entries[i].ID < entries[j].ID
 	})
-	return map[string]any{"dealId": in.DealID, "entries": entries}, nil
+	return map[string]any{"recordId": recID, "entries": entries}, nil
+}
+
+func (m *Module) resolvePipeline(name string) (Pipeline, string, error) {
+	if strings.TrimSpace(name) == "" {
+		name = m.defaultPipeline
+	}
+	pl, ok := m.pipelines[name]
+	if !ok {
+		return Pipeline{}, "", fmt.Errorf("%w: unknown pipeline %q", domain.ErrValidation, name)
+	}
+	return pl, name, nil
 }
 
 func (m *Module) appendAudit(ctx context.Context, p domain.Principal, datasetID, entityID, action, details string) {
-	_, _ = m.svc.CreateRecord(ctx, p, datasetID, schema.CollectionAuditLog, "", map[string]any{
-		"entityId":   entityID,
-		"action":     action,
-		"actor":      p.ID(),
-		"details":    details,
-		"recordedAt": time.Now().UTC().Format(time.RFC3339Nano),
+	if strings.TrimSpace(m.profile.Audit.Collection) == "" {
+		return
+	}
+	_, _ = m.svc.CreateRecord(ctx, p, datasetID, m.profile.Audit.Collection, "", map[string]any{
+		m.profile.Audit.EntityField: entityID,
+		m.profile.Audit.ActionField: action,
+		m.profile.Audit.ActorField:  p.ID(),
+		m.profile.Audit.DetailField: details,
+		m.profile.Audit.TimeField:   time.Now().UTC().Format(time.RFC3339Nano),
 	})
 }
 
@@ -366,4 +479,12 @@ func (m *Module) enqueueEvent(ctx context.Context, datasetID, topic string, payl
 		Topic:     topic,
 		Payload:   raw,
 	})
+}
+
+func cloneMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }

@@ -12,3 +12,4 @@ Architecture Decision Records (ADRs) and Service Level Objectives (SLOs) for `fa
 
 - No UI, desktop rendering, web templates, CSS, or frontend JavaScript.
 - No brand coupling or hardcoded single-workflow assumptions (not locked to one sales methodology or one entity schema).
+- [ADR-0003: Schema-Agnostic WorkflowProfile and Optional Domain Presets](./ADR-0003-workflow-profile-and-presets.md)

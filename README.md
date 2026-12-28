@@ -1,12 +1,14 @@
 # fastygo/crm
 
-Headless, UI-agnostic CRM domain pack (`ports.Module`) built on [`fastygo/server`](https://github.com/fastygo/server) and Entity v3 (`urn:smarty-cab:entity:3`).
+Schema-agnostic headless CRM and workflow domain module (`ports.Module`) built on top of `fastygo/server`.
 
-Zero UI. Provides canonical CRM collections (`intake`, `contacts`, `deals`, `activities`, `tasks`, `audit_log`) with explicit PII field markers, cross-dataset `IntakeEnvelope` promotion, configurable pipeline stage transitions and stage rules, stale deal detection, unified deal timeline, narrow external adapter ports, and PII-safe MCP tools.
+## Architecture
 
-## Architecture & SLOs
-
-See [`.project/README.md`](./.project/README.md).
+- **`pkg/crm`**: 100% schema-agnostic workflow engine driven by `WorkflowProfile` (`intake.bind`, idempotent `intake.promote` with optional deduplication, data-driven `stage.transition` + `StageRule` jobs, `stale.scan`, and configurable multi-collection `timeline.list`).
+- **`pkg/presets/sales`**: optional AmoCRM-style sales preset (`intake`, `contacts`, `deals`, `activities`, `tasks`, `audit_log`) with explicit `pii: true` markers.
+- **`pkg/presets/support`**: optional support ticket desk preset (`intake`, `tickets`, `comments`, `audit_log`, no `contacts` table).
+- **`pkg/presets/inbox`**: optional lightweight 2-collection webmaster inbox preset (`messages`, `requests`).
+- **`pkg/adapters`**: narrow external boundary ports (`ChannelAdapter`, `DocumentRenderer`, `ExternalCrmAdapter`).
 
 ## Verification
 
