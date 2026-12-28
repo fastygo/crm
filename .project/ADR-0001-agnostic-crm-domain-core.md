@@ -26,7 +26,7 @@ CRM deployments vary widely: a solo site owner pulling leads from multiple websi
 
 ### 3. Engineering Principles (DRY, KISS, SOLID, TDD, OOP)
 
-- **DRY:** Storage, schema gating, REST, `/mcp`, auth, and snapshot mechanics live exclusively in `fastygo/server`.
+- **DRY:** Storage, schema gating, REST, `/mcp`, auth, `JobQueue`, and snapshot mechanics live exclusively in `fastygo/server`. `fastygo/crm` registers onto `fastygo/server` via `ports.Module` (exposing non-CRUD actions `crm.intake.promote`, `crm.stage.transition`, `crm.stale.scan` and corresponding MCP tools).
 - **KISS:** Small orthogonal domain engines (Intake, Pipeline, Timeline, Rules, Sync) instead of a monolithic CRM god-package.
 - **SOLID:** Outbound integrations (messaging, email, document generation, external CRM sync) sit behind narrow `ports` interfaces (Open/Closed, Dependency Inversion).
 - **OOP in Go:** Validated domain value objects (`PipelineID`, `StageKey`, `TransitionRule`, `IntakePayload`, `SyncCursor`) with explicit invariants.

@@ -22,11 +22,10 @@ Real-world CRM workflows (distilled from operational references such as multi-si
 - **Stale Record Detector:** deterministic query service flagging open records exceeding configurable inactivity/value thresholds.
 - **Activity Timeline:** append-only event stream per record (creation, field edits, stage changes, notes, external messages) for full auditability.
 
-### 3. Multi-Site Pull/Push Sync (`Dataset` + `Snapshot`)
+### 3. Two Sync Modes: Same-Dataset Mirror vs Cross-Dataset Site Intake
 
-- Offline desktop clients synchronize with one or more remote site servers or a central CRM hub via versioned `Snapshot` envelopes and monotonic sync cursors.
-- Schema compatibility is enforced fail-closed using Entity v3 `FingerprintV3` (`3:<sha256>`).
-- Conflict handling uses explicit optimistic `version` checks with deterministic conflict reporting (never silent data loss).
+- **Same-Dataset Mirror Sync (`Dataset` + `Snapshot` + `tombstones`):** offline desktop clients replicate a CRM dataset 1:1 with a central CRM hub using strict Entity v3 `FingerprintV3` (`3:<sha256>`) equality, monotonic `revision` cursors, `tombstones` for deletions, and optimistic `version` conflict reporting (never silent overwrites).
+- **Cross-Dataset Site Intake (`IntakeEnvelope` / `MutationBinding`):** heterogeneous websites with distinct Entity v3 schemas (`posts`, `orders`, `tickets`) feed into CRM either as isolated per-site datasets or by projecting incoming records into a unified CRM `intake` collection via `IntakeEnvelope` (`sourceDatasetId`, `idempotencyKey`, mapped payload).
 
 ### 4. External Adapter Ports (Open/Closed)
 
