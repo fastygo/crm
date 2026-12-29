@@ -8,6 +8,7 @@ Architecture Decision Records (ADRs) and Service Level Objectives (SLOs) for `fa
 - [ADR-0002: Pipelines, Intake, Multi-Site Sync & Adapter Ports](./ADR-0002-pipelines-intake-sync-and-adapters.md)
 - [ADR-0003: Schema-Agnostic WorkflowProfile and Optional Domain Presets](./ADR-0003-workflow-profile-and-presets.md)
 - [ADR-0004: Mounted Profiles, Guards, and Deduplication](./ADR-0004-mount-guards-and-deduplication.md)
+- [ADR-0005: Required Transactions](./ADR-0005-required-transactions.md)
 - [SLO: Service Level Objectives & Verification Gates](./SLO.md)
 
 ## Non-Goals

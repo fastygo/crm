@@ -151,7 +151,7 @@ func (m *Module) handleIntakePromote(ctx context.Context, req ports.ActionReques
 	}
 
 	var resp map[string]any
-	err = m.svc.WithinTx(ctx, func(txCtx context.Context) error {
+	err = m.svc.Atomic(ctx, func(txCtx context.Context) error {
 		sourceRec, err := m.svc.GetRecord(txCtx, req.Principal, req.DatasetID, m.profile.Intake.SourceCollection, sourceID)
 		if err != nil {
 			return err
@@ -324,7 +324,7 @@ func (m *Module) handleStageTransition(ctx context.Context, req ports.ActionRequ
 	}
 
 	var updated domain.Record
-	err := m.svc.WithinTx(ctx, func(txCtx context.Context) error {
+	err := m.svc.Atomic(ctx, func(txCtx context.Context) error {
 		rec, err := m.svc.GetRecord(txCtx, req.Principal, req.DatasetID, m.profile.Stage.Collection, recID)
 		if err != nil {
 			return err
