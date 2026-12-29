@@ -2,7 +2,7 @@ module github.com/fastygo/crm
 
 go 1.26.0
 
-require github.com/fastygo/server v0.0.0-20261229043206-b8df269f63dd
+require github.com/fastygo/server v0.0.0-20261229091544-d70460c246f2
 
 require (
 	github.com/dustin/go-humanize v1.1.0 // indirect

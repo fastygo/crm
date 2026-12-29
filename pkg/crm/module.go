@@ -146,6 +146,10 @@ func (m *Module) handleIntakePromote(ctx context.Context, req ports.ActionReques
 		return nil, err
 	}
 
+	if err := m.checkCallerFields(ctx, req, m.profile.Intake.TargetCollection, in.Extra); err != nil {
+		return nil, err
+	}
+
 	var resp map[string]any
 	err = m.svc.WithinTx(ctx, func(txCtx context.Context) error {
 		sourceRec, err := m.svc.GetRecord(txCtx, req.Principal, req.DatasetID, m.profile.Intake.SourceCollection, sourceID)
@@ -165,6 +169,14 @@ func (m *Module) handleIntakePromote(ctx context.Context, req ports.ActionReques
 					return err
 				}
 			}
+		}
+
+		targetID := promotedID(m.profile.Intake.SourceCollection, sourceRec.ID)
+		if target, err := m.svc.GetRecord(txCtx, req.Principal, req.DatasetID, m.profile.Intake.TargetCollection, targetID); err == nil {
+			resp = map[string]any{"record": target, "idempotent": true}
+			return nil
+		} else if !errors.Is(err, domain.ErrNotFound) {
+			return err
 		}
 
 		// Optional deduplication into secondary collection (e.g. contacts).
@@ -200,7 +212,7 @@ func (m *Module) handleIntakePromote(ctx context.Context, req ports.ActionReques
 			targetData[m.profile.Intake.TargetDedupeRefField] = dedupeID
 		}
 
-		targetRec, err := m.svc.CreateRecord(txCtx, req.Principal, req.DatasetID, m.profile.Intake.TargetCollection, "", targetData)
+		targetRec, err := m.svc.CreateRecord(txCtx, req.Principal, req.DatasetID, m.profile.Intake.TargetCollection, targetID, targetData)
 		if err != nil {
 			return err
 		}
@@ -248,10 +260,6 @@ func (m *Module) handleIntakePromote(ctx context.Context, req ports.ActionReques
 
 func (m *Module) upsertDedupeRecord(ctx context.Context, p domain.Principal, datasetID string, srcData map[string]any) (string, error) {
 	dc := m.profile.Intake.DedupeCollection
-	existing, err := m.svc.ListRecords(ctx, p, datasetID, dc)
-	if err != nil {
-		return "", err
-	}
 	// Build mapped dedupe fields from source record.
 	candidate := map[string]any{}
 	for dstField, srcField := range m.profile.Intake.DedupeFieldMap {
@@ -259,18 +267,25 @@ func (m *Module) upsertDedupeRecord(ctx context.Context, p domain.Principal, dat
 			candidate[dstField] = v
 		}
 	}
-	for _, rec := range existing {
-		for _, matchField := range m.profile.Intake.DedupeMatchFields {
-			want := strings.ToLower(strings.TrimSpace(fmt.Sprint(candidate[matchField])))
-			have := strings.ToLower(strings.TrimSpace(fmt.Sprint(rec.Data[matchField])))
-			if want != "" && want != "<nil>" && want == have {
+	for _, matchField := range m.profile.Intake.DedupeMatchFields {
+		raw, ok := domain.IndexValue(candidate[matchField])
+		want := domain.NormalizeValue(domain.NormalizeLower, raw)
+		if !ok || want == "" {
+			continue
+		}
+		existing, err := m.find(ctx, p, datasetID, dc, dedupeIndex(matchField), raw)
+		if err != nil {
+			return "", err
+		}
+		for _, rec := range existing {
+			if have, ok := domain.IndexValue(rec.Data[matchField]); ok && domain.NormalizeValue(domain.NormalizeLower, have) == want {
 				return rec.ID, nil
 			}
 		}
 	}
-	if m.profile.Intake.DedupeFallbackName != "" {
-		if cur, ok := candidate["name"]; !ok || strings.TrimSpace(fmt.Sprint(cur)) == "" {
-			candidate["name"] = m.profile.Intake.DedupeFallbackName
+	if fb := m.profile.Intake.DedupeFallbackField; m.profile.Intake.DedupeFallbackName != "" {
+		if cur, ok := candidate[fb]; !ok || strings.TrimSpace(fmt.Sprint(cur)) == "" {
+			candidate[fb] = m.profile.Intake.DedupeFallbackName
 		}
 	}
 	created, err := m.svc.CreateRecord(ctx, p, datasetID, dc, "", candidate)
@@ -297,6 +312,15 @@ func (m *Module) handleStageTransition(ctx context.Context, req ports.ActionRequ
 	}
 	if recID == "" || strings.TrimSpace(in.ToStage) == "" {
 		return nil, fmt.Errorf("%w: recordId and toStage are required", domain.ErrValidation)
+	}
+
+	if err := m.checkCallerFields(ctx, req, m.profile.Stage.Collection, in.Patch); err != nil {
+		return nil, err
+	}
+	if pf := m.profile.Stage.PipelineField; pf != "" {
+		if _, ok := in.Patch[pf]; ok {
+			return nil, fmt.Errorf("%w: pipeline cannot be changed by a stage transition", domain.ErrValidation)
+		}
 	}
 
 	var updated domain.Record
@@ -356,6 +380,7 @@ func (m *Module) handleStageTransition(ctx context.Context, req ports.ActionRequ
 				"collection": m.profile.Stage.Collection,
 				"fromStage":  fromStage,
 				"toStage":    in.ToStage,
+				"version":    upd.Version,
 			}); err != nil {
 				return err
 			}
@@ -378,15 +403,11 @@ func (m *Module) handleStaleScan(ctx context.Context, req ports.ActionRequest) (
 	}
 	cutoff := time.Now().UTC().Add(-time.Duration(in.OlderThanDays) * 24 * time.Hour)
 
-	records, err := m.svc.ListRecords(ctx, req.Principal, req.DatasetID, m.profile.Stage.Collection)
-	if err != nil {
-		return nil, err
-	}
 	var stale []domain.Record
-	for _, r := range records {
+	err := m.eachStageRecord(ctx, req, func(r domain.Record) {
 		if m.profile.Stage.StatusField != "" {
 			if m.profile.isClosedStatus(fmt.Sprint(r.Data[m.profile.Stage.StatusField])) {
-				continue
+				return
 			}
 		}
 		lastAt := r.UpdatedAt
@@ -400,6 +421,9 @@ func (m *Module) handleStaleScan(ctx context.Context, req ports.ActionRequest) (
 		if lastAt.Before(cutoff) {
 			stale = append(stale, r)
 		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	return map[string]any{
 		"collection":    m.profile.Stage.Collection,
@@ -426,13 +450,16 @@ func (m *Module) handleTimelineList(ctx context.Context, req ports.ActionRequest
 	}
 
 	var entries []TimelineEntry
-	for _, src := range m.profile.TimelineSources {
+	for i, src := range m.profile.TimelineSources {
 		if strings.TrimSpace(src.Collection) == "" {
 			continue
 		}
-		recs, err := m.svc.ListRecords(ctx, req.Principal, req.DatasetID, src.Collection)
-		if err != nil {
+		recs, err := m.find(ctx, req.Principal, req.DatasetID, src.Collection, timelineIndex(i), recID)
+		if hidden(err) {
 			continue
+		}
+		if err != nil {
+			return nil, err
 		}
 		for _, r := range recs {
 			if fmt.Sprint(r.Data[src.RefField]) != recID {
@@ -501,16 +528,12 @@ func (m *Module) enqueueEvent(ctx context.Context, datasetID, topic string, payl
 	if m.svc.Jobs() == nil {
 		return nil
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
+	version := payload["version"]
+	if version == nil {
+		version = 1
 	}
-	return m.svc.Jobs().Enqueue(ctx, domain.Job{
-		ID:        fmt.Sprintf("job_%d", time.Now().UnixNano()),
-		DatasetID: datasetID,
-		Topic:     topic,
-		Payload:   raw,
-	})
+	key := fmt.Sprintf("%s:%v:%v", topic, payload["recordId"], version)
+	return m.svc.PublishEvent(ctx, datasetID, topic, key, payload)
 }
 
 func cloneMap(in map[string]any) map[string]any {

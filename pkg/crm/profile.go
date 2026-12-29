@@ -18,7 +18,8 @@ type IntakeMapping struct {
 	DedupeCollection     string            // optional: empty skips deduplication
 	DedupeMatchFields    []string          // fields used to match existing dedupe records
 	DedupeFieldMap       map[string]string // dedupe field -> source field
-	DedupeFallbackName   string            // optional fallback value for "name" if empty
+	DedupeFallbackName   string            // optional fallback value for DedupeFallbackField if empty
+	DedupeFallbackField  string            // defaults to "name"
 	TargetDedupeRefField string            // optional: field on target holding dedupe record ID
 	FieldMap             map[string]string // target field -> source field
 }
@@ -84,6 +85,9 @@ func (p WorkflowProfile) normalized() WorkflowProfile {
 	}
 	if strings.TrimSpace(p.Intake.TargetCollection) == "" {
 		p.Intake.TargetCollection = p.Stage.Collection
+	}
+	if p.Intake.DedupeFallbackName != "" && p.Intake.DedupeFallbackField == "" {
+		p.Intake.DedupeFallbackField = "name"
 	}
 	if p.Audit.Collection != "" {
 		if p.Audit.EntityField == "" {
