@@ -63,7 +63,7 @@ func TestSalesPresetLifecycleAndPIIBoundary(t *testing.T) {
 	}
 	intake1, _, err := svc.SubmitIntake(ctx, admin, "ds_test", "site_lead", domain.IntakeEnvelope{
 		SourceDatasetID: "site_eu",
-		IdempotencyKey: "k-1",
+		IdempotencyKey:  "k-1",
 		Payload: map[string]any{
 			"sourceDatasetId": "site_eu",
 			"subject":         "Website Redesign",
@@ -95,7 +95,7 @@ func TestSalesPresetLifecycleAndPIIBoundary(t *testing.T) {
 	// 3. Second intake with same email reuses the single contact.
 	intake2, _, _ := svc.SubmitIntake(ctx, admin, "ds_test", "site_lead", domain.IntakeEnvelope{
 		SourceDatasetID: "site_eu",
-		IdempotencyKey: "k-2",
+		IdempotencyKey:  "k-2",
 		Payload: map[string]any{
 			"sourceDatasetId": "site_eu",
 			"subject":         "Follow-up Quote",
@@ -244,7 +244,7 @@ func TestInboxPresetRunsWithoutContactsOrAuditLog(t *testing.T) {
 	}
 	msg, _, err := svc.SubmitIntake(ctx, admin, "ds_test", "webmaster_form", domain.IntakeEnvelope{
 		SourceDatasetID: "yself_eu",
-		IdempotencyKey: "m-1",
+		IdempotencyKey:  "m-1",
 		Payload: map[string]any{
 			"site":        "yself.eu",
 			"subject":     "Domain question",

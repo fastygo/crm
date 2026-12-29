@@ -26,7 +26,7 @@ type IntakeMapping struct {
 // StageMapping maps stage transitions and stale scans onto any Entity v3 collection.
 type StageMapping struct {
 	Collection     string
-	PipelineField  string   // optional: empty uses the default pipeline
+	PipelineField  string // optional: empty uses the default pipeline
 	StageField     string
 	StatusField    string
 	OpenStatus     string

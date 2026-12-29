@@ -48,8 +48,8 @@ func DefaultPipeline() crm.Pipeline {
 		Name:         "inbox",
 		InitialStage: "unread",
 		TerminalStages: map[string]string{
-			"done":    "done",
-			"spam":    "done",
+			"done": "done",
+			"spam": "done",
 		},
 		AllowedTransitions: map[string]map[string]bool{
 			"unread":  {"replied": true, "done": true, "spam": true},

@@ -3,6 +3,7 @@ package crm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -145,87 +146,102 @@ func (m *Module) handleIntakePromote(ctx context.Context, req ports.ActionReques
 		return nil, err
 	}
 
-	sourceRec, err := m.svc.GetRecord(ctx, req.Principal, req.DatasetID, m.profile.Intake.SourceCollection, sourceID)
-	if err != nil {
-		return nil, err
-	}
+	var resp map[string]any
+	err = m.svc.WithinTx(ctx, func(txCtx context.Context) error {
+		sourceRec, err := m.svc.GetRecord(txCtx, req.Principal, req.DatasetID, m.profile.Intake.SourceCollection, sourceID)
+		if err != nil {
+			return err
+		}
 
-	// Idempotent promotion: if already promoted, return existing target record.
-	if refField := m.profile.Intake.PromotedRefField; refField != "" {
-		if existingID := strings.TrimSpace(fmt.Sprint(sourceRec.Data[refField])); existingID != "" && existingID != "<nil>" {
-			target, err := m.svc.GetRecord(ctx, req.Principal, req.DatasetID, m.profile.Intake.TargetCollection, existingID)
-			if err == nil {
-				return map[string]any{"record": target, "idempotent": true}, nil
+		// Idempotent promotion: if already promoted, return existing target record.
+		if refField := m.profile.Intake.PromotedRefField; refField != "" {
+			if existingID := strings.TrimSpace(fmt.Sprint(sourceRec.Data[refField])); existingID != "" && existingID != "<nil>" {
+				target, err := m.svc.GetRecord(txCtx, req.Principal, req.DatasetID, m.profile.Intake.TargetCollection, existingID)
+				if err == nil {
+					resp = map[string]any{"record": target, "idempotent": true}
+					return nil
+				}
+				if !errors.Is(err, domain.ErrNotFound) {
+					return err
+				}
 			}
 		}
-	}
 
-	// Optional deduplication into secondary collection (e.g. contacts).
-	var dedupeID string
-	if dc := strings.TrimSpace(m.profile.Intake.DedupeCollection); dc != "" {
-		dedupeID, err = m.upsertDedupeRecord(ctx, req.Principal, req.DatasetID, sourceRec.Data)
+		// Optional deduplication into secondary collection (e.g. contacts).
+		var dedupeID string
+		if dc := strings.TrimSpace(m.profile.Intake.DedupeCollection); dc != "" {
+			dedupeID, err = m.upsertDedupeRecord(txCtx, req.Principal, req.DatasetID, sourceRec.Data)
+			if err != nil {
+				return err
+			}
+		}
+
+		nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+		targetData := map[string]any{}
+		for dstField, srcField := range m.profile.Intake.FieldMap {
+			if v, ok := sourceRec.Data[srcField]; ok && v != nil {
+				targetData[dstField] = v
+			}
+		}
+		for k, v := range in.Extra {
+			targetData[k] = v
+		}
+		if m.profile.Stage.PipelineField != "" {
+			targetData[m.profile.Stage.PipelineField] = plName
+		}
+		targetData[m.profile.Stage.StageField] = pl.InitialStage
+		if m.profile.Stage.StatusField != "" {
+			targetData[m.profile.Stage.StatusField] = m.profile.Stage.OpenStatus
+		}
+		if m.profile.Stage.ActivityField != "" {
+			targetData[m.profile.Stage.ActivityField] = nowStr
+		}
+		if dedupeID != "" && m.profile.Intake.TargetDedupeRefField != "" {
+			targetData[m.profile.Intake.TargetDedupeRefField] = dedupeID
+		}
+
+		targetRec, err := m.svc.CreateRecord(txCtx, req.Principal, req.DatasetID, m.profile.Intake.TargetCollection, "", targetData)
 		if err != nil {
-			return nil, err
+			return err
 		}
-	}
 
-	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
-	targetData := map[string]any{}
-	for dstField, srcField := range m.profile.Intake.FieldMap {
-		if v, ok := sourceRec.Data[srcField]; ok && v != nil {
-			targetData[dstField] = v
+		// Mark source record as promoted atomically within the same transaction.
+		if m.profile.Intake.SourceStatusField != "" || m.profile.Intake.PromotedRefField != "" {
+			updatedSource := cloneMap(sourceRec.Data)
+			if m.profile.Intake.SourceStatusField != "" {
+				updatedSource[m.profile.Intake.SourceStatusField] = m.profile.Intake.PromotedStatusValue
+			}
+			if m.profile.Intake.PromotedRefField != "" {
+				updatedSource[m.profile.Intake.PromotedRefField] = targetRec.ID
+			}
+			if _, err := m.svc.PatchRecord(txCtx, req.Principal, req.DatasetID, m.profile.Intake.SourceCollection, sourceRec.ID, updatedSource, sourceRec.Version); err != nil {
+				return err
+			}
 		}
-	}
-	for k, v := range in.Extra {
-		targetData[k] = v
-	}
-	if m.profile.Stage.PipelineField != "" {
-		targetData[m.profile.Stage.PipelineField] = plName
-	}
-	targetData[m.profile.Stage.StageField] = pl.InitialStage
-	if m.profile.Stage.StatusField != "" {
-		targetData[m.profile.Stage.StatusField] = m.profile.Stage.OpenStatus
-	}
-	if m.profile.Stage.ActivityField != "" {
-		targetData[m.profile.Stage.ActivityField] = nowStr
-	}
-	if dedupeID != "" && m.profile.Intake.TargetDedupeRefField != "" {
-		targetData[m.profile.Intake.TargetDedupeRefField] = dedupeID
-	}
 
-	targetRec, err := m.svc.CreateRecord(ctx, req.Principal, req.DatasetID, m.profile.Intake.TargetCollection, "", targetData)
+		if err := m.appendAudit(txCtx, req.Principal, req.DatasetID, targetRec.ID, "intake.promoted", fmt.Sprintf("from %s:%s", m.profile.Intake.SourceCollection, sourceRec.ID)); err != nil {
+			return err
+		}
+		if err := m.enqueueEvent(txCtx, req.DatasetID, "crm.intake.promoted", map[string]any{
+			"sourceId":   sourceRec.ID,
+			"recordId":   targetRec.ID,
+			"collection": m.profile.Intake.TargetCollection,
+			"dedupeId":   dedupeID,
+		}); err != nil {
+			return err
+		}
+
+		resp = map[string]any{
+			"record":     targetRec,
+			"idempotent": false,
+		}
+		if dedupeID != "" {
+			resp["dedupeId"] = dedupeID
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-
-	// Mark source record as promoted when configured.
-	if m.profile.Intake.SourceStatusField != "" || m.profile.Intake.PromotedRefField != "" {
-		updatedSource := cloneMap(sourceRec.Data)
-		if m.profile.Intake.SourceStatusField != "" {
-			updatedSource[m.profile.Intake.SourceStatusField] = m.profile.Intake.PromotedStatusValue
-		}
-		if m.profile.Intake.PromotedRefField != "" {
-			updatedSource[m.profile.Intake.PromotedRefField] = targetRec.ID
-		}
-		if _, err := m.svc.PatchRecord(ctx, req.Principal, req.DatasetID, m.profile.Intake.SourceCollection, sourceRec.ID, updatedSource, sourceRec.Version); err != nil {
-			return nil, err
-		}
-	}
-
-	m.appendAudit(ctx, req.Principal, req.DatasetID, targetRec.ID, "intake.promoted", fmt.Sprintf("from %s:%s", m.profile.Intake.SourceCollection, sourceRec.ID))
-	m.enqueueEvent(ctx, req.DatasetID, "crm.intake.promoted", map[string]any{
-		"sourceId":   sourceRec.ID,
-		"recordId":   targetRec.ID,
-		"collection": m.profile.Intake.TargetCollection,
-		"dedupeId":   dedupeID,
-	})
-
-	resp := map[string]any{
-		"record":     targetRec,
-		"idempotent": false,
-	}
-	if dedupeID != "" {
-		resp["dedupeId"] = dedupeID
 	}
 	return resp, nil
 }
@@ -283,60 +299,72 @@ func (m *Module) handleStageTransition(ctx context.Context, req ports.ActionRequ
 		return nil, fmt.Errorf("%w: recordId and toStage are required", domain.ErrValidation)
 	}
 
-	rec, err := m.svc.GetRecord(ctx, req.Principal, req.DatasetID, m.profile.Stage.Collection, recID)
-	if err != nil {
-		return nil, err
-	}
-	plName := ""
-	if m.profile.Stage.PipelineField != "" {
-		plName = strings.TrimSpace(fmt.Sprint(rec.Data[m.profile.Stage.PipelineField]))
-		if plName == "<nil>" {
-			plName = ""
+	var updated domain.Record
+	err := m.svc.WithinTx(ctx, func(txCtx context.Context) error {
+		rec, err := m.svc.GetRecord(txCtx, req.Principal, req.DatasetID, m.profile.Stage.Collection, recID)
+		if err != nil {
+			return err
 		}
-	}
-	pl, _, err := m.resolvePipeline(plName)
-	if err != nil {
-		return nil, err
-	}
-
-	data := cloneMap(rec.Data)
-	for k, v := range in.Patch {
-		data[k] = v
-	}
-	fromStage := fmt.Sprint(rec.Data[m.profile.Stage.StageField])
-	if err := pl.ValidateTransition(fromStage, in.ToStage, data); err != nil {
-		return nil, err
-	}
-
-	data[m.profile.Stage.StageField] = in.ToStage
-	if m.profile.Stage.StatusField != "" {
-		if terminalStatus, isTerminal := pl.TerminalStages[in.ToStage]; isTerminal {
-			data[m.profile.Stage.StatusField] = terminalStatus
-		} else {
-			data[m.profile.Stage.StatusField] = m.profile.Stage.OpenStatus
+		plName := ""
+		if m.profile.Stage.PipelineField != "" {
+			plName = strings.TrimSpace(fmt.Sprint(rec.Data[m.profile.Stage.PipelineField]))
+			if plName == "<nil>" {
+				plName = ""
+			}
 		}
-	}
-	if m.profile.Stage.ActivityField != "" {
-		data[m.profile.Stage.ActivityField] = time.Now().UTC().Format(time.RFC3339Nano)
-	}
+		pl, _, err := m.resolvePipeline(plName)
+		if err != nil {
+			return err
+		}
 
-	expected := in.Version
-	if expected == 0 {
-		expected = rec.Version
-	}
-	updated, err := m.svc.PatchRecord(ctx, req.Principal, req.DatasetID, m.profile.Stage.Collection, rec.ID, data, expected)
+		data := cloneMap(rec.Data)
+		for k, v := range in.Patch {
+			data[k] = v
+		}
+		fromStage := fmt.Sprint(rec.Data[m.profile.Stage.StageField])
+		if err := pl.ValidateTransition(fromStage, in.ToStage, data); err != nil {
+			return err
+		}
+
+		data[m.profile.Stage.StageField] = in.ToStage
+		if m.profile.Stage.StatusField != "" {
+			if terminalStatus, isTerminal := pl.TerminalStages[in.ToStage]; isTerminal {
+				data[m.profile.Stage.StatusField] = terminalStatus
+			} else {
+				data[m.profile.Stage.StatusField] = m.profile.Stage.OpenStatus
+			}
+		}
+		if m.profile.Stage.ActivityField != "" {
+			data[m.profile.Stage.ActivityField] = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+
+		expected := in.Version
+		if expected == 0 {
+			expected = rec.Version
+		}
+		upd, err := m.svc.PatchRecord(txCtx, req.Principal, req.DatasetID, m.profile.Stage.Collection, rec.ID, data, expected)
+		if err != nil {
+			return err
+		}
+
+		if err := m.appendAudit(txCtx, req.Principal, req.DatasetID, upd.ID, "stage.transition", fmt.Sprintf("%s -> %s", fromStage, in.ToStage)); err != nil {
+			return err
+		}
+		for _, rule := range pl.RulesForStage(in.ToStage) {
+			if err := m.enqueueEvent(txCtx, req.DatasetID, rule.JobTopic, map[string]any{
+				"recordId":   upd.ID,
+				"collection": m.profile.Stage.Collection,
+				"fromStage":  fromStage,
+				"toStage":    in.ToStage,
+			}); err != nil {
+				return err
+			}
+		}
+		updated = upd
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-
-	m.appendAudit(ctx, req.Principal, req.DatasetID, updated.ID, "stage.transition", fmt.Sprintf("%s -> %s", fromStage, in.ToStage))
-	for _, rule := range pl.RulesForStage(in.ToStage) {
-		m.enqueueEvent(ctx, req.DatasetID, rule.JobTopic, map[string]any{
-			"recordId":   updated.ID,
-			"collection": m.profile.Stage.Collection,
-			"fromStage":  fromStage,
-			"toStage":    in.ToStage,
-		})
 	}
 	return updated, nil
 }
@@ -455,25 +483,29 @@ func (m *Module) resolvePipeline(name string) (Pipeline, string, error) {
 	return pl, name, nil
 }
 
-func (m *Module) appendAudit(ctx context.Context, p domain.Principal, datasetID, entityID, action, details string) {
+func (m *Module) appendAudit(ctx context.Context, p domain.Principal, datasetID, entityID, action, details string) error {
 	if strings.TrimSpace(m.profile.Audit.Collection) == "" {
-		return
+		return nil
 	}
-	_, _ = m.svc.CreateRecord(ctx, p, datasetID, m.profile.Audit.Collection, "", map[string]any{
+	_, err := m.svc.CreateRecord(ctx, p, datasetID, m.profile.Audit.Collection, "", map[string]any{
 		m.profile.Audit.EntityField: entityID,
 		m.profile.Audit.ActionField: action,
 		m.profile.Audit.ActorField:  p.ID(),
 		m.profile.Audit.DetailField: details,
 		m.profile.Audit.TimeField:   time.Now().UTC().Format(time.RFC3339Nano),
 	})
+	return err
 }
 
-func (m *Module) enqueueEvent(ctx context.Context, datasetID, topic string, payload map[string]any) {
+func (m *Module) enqueueEvent(ctx context.Context, datasetID, topic string, payload map[string]any) error {
 	if m.svc.Jobs() == nil {
-		return
+		return nil
 	}
-	raw, _ := json.Marshal(payload)
-	_ = m.svc.Jobs().Enqueue(ctx, domain.Job{
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return m.svc.Jobs().Enqueue(ctx, domain.Job{
 		ID:        fmt.Sprintf("job_%d", time.Now().UnixNano()),
 		DatasetID: datasetID,
 		Topic:     topic,
