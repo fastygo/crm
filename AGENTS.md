@@ -11,6 +11,7 @@
 
 ## Architecture
 - `pkg/crm`: `Module` implementing `ports.Module`, `WorkflowProfile`, `Pipeline`, atomic `intake.promote`, atomic `stage.transition`, `stale.scan`, and `timeline.list`.
+  - `module.go` wiring and timeline, `intake.go` intake binding and promotion, `transitions.go` stage transitions and stale scans.
 - `pkg/presets/{sales,support,inbox}`: optional Entity v3 schemas and profiles.
 - `pkg/adapters`: narrow ports for external messaging, mail, docs, and CRM integrations.
 - Read `.project/ADR-*.md` and `.project/SLO.md` for full contracts.
