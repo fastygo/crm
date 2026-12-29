@@ -12,4 +12,3 @@
 ## Planned / Not Yet Implemented
 - Dataset-scoped profile registry to run multiple distinct CRM profiles simultaneously under one `CoreService`.
 - Background worker implementations for enqueued stage-rule jobs.
-- Repository secret `FASTYGO_CI_TOKEN` so CI can fetch the private `fastygo/server` module.
