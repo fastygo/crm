@@ -14,3 +14,9 @@
 - `pkg/presets/{sales,support,inbox}`: optional Entity v3 schemas and profiles.
 - `pkg/adapters`: narrow ports for external messaging, mail, docs, and CRM integrations.
 - Read `.project/ADR-*.md` and `.project/SLO.md` for full contracts.
+
+## Shared Documentation
+- [Architecture map](https://github.com/fastygo/server/blob/main/docs/architecture.md)
+- [Capability matrix](https://github.com/fastygo/server/blob/main/docs/capabilities.md)
+- Hosts must call `mount.MountModules` for each dataset to enable write guards and indexes.
+- CI runs `scripts/push-gate.sh` and needs the `FASTYGO_CI_TOKEN` secret to fetch `fastygo/server`.
