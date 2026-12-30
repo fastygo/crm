@@ -82,7 +82,7 @@ func (m *Module) handleStageTransition(ctx context.Context, req ports.ActionRequ
 		if expected == 0 {
 			expected = rec.Version
 		}
-		upd, err := m.svc.PatchRecord(txCtx, req.Principal, req.DatasetID, m.profile.Stage.Collection, rec.ID, data, expected)
+		upd, err := m.svc.PatchRecord(txCtx, req.Principal, req.DatasetID, m.profile.Stage.Collection, rec.ID, dropTenantField(txCtx, req.DatasetID, m.profile.Stage.Collection, data), expected)
 		if err != nil {
 			return err
 		}

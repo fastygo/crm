@@ -189,3 +189,12 @@ func (m *Module) eachStageRecord(ctx context.Context, req ports.ActionRequest, v
 		}
 	}
 }
+
+// dropTenantField removes the tenant field from a patch built from a full record copy.
+// fastygo/server rejects any patch that names the tenant field of a tenant-bound principal.
+func dropTenantField(ctx context.Context, datasetID, collection string, patch map[string]any) map[string]any {
+	if scope, ok := domain.TenantScopeFrom(ctx); ok {
+		delete(patch, scope.FieldFor(datasetID, collection))
+	}
+	return patch
+}

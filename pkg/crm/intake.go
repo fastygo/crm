@@ -145,7 +145,7 @@ func (m *Module) promoteIntake(ctx context.Context, req ports.ActionRequest) (an
 			if m.profile.Intake.PromotedRefField != "" {
 				updatedSource[m.profile.Intake.PromotedRefField] = targetRec.ID
 			}
-			if _, err := m.svc.PatchRecord(txCtx, req.Principal, req.DatasetID, m.profile.Intake.SourceCollection, sourceRec.ID, updatedSource, sourceRec.Version); err != nil {
+			if _, err := m.svc.PatchRecord(txCtx, req.Principal, req.DatasetID, m.profile.Intake.SourceCollection, sourceRec.ID, dropTenantField(txCtx, req.DatasetID, m.profile.Intake.SourceCollection, updatedSource), sourceRec.Version); err != nil {
 				return err
 			}
 		}
