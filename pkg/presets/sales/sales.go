@@ -27,7 +27,7 @@ func EntityModel() json.RawMessage {
       "fields": [
         {"name": "sourceDatasetId", "type": "string", "required": true},
         {"name": "subject", "type": "string", "required": true},
-        {"name": "contactName", "type": "string"},
+        {"name": "contactName", "type": "string", "pii": true},
         {"name": "email", "type": "email", "pii": true},
         {"name": "phone", "type": "string", "pii": true},
         {"name": "message", "type": "string"},
@@ -38,7 +38,7 @@ func EntityModel() json.RawMessage {
     {
       "name": "contacts",
       "fields": [
-        {"name": "name", "type": "string", "required": true},
+        {"name": "name", "type": "string", "required": true, "pii": true},
         {"name": "email", "type": "email", "pii": true},
         {"name": "phone", "type": "string", "pii": true},
         {"name": "company", "type": "string"}
