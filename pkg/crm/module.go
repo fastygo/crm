@@ -110,6 +110,11 @@ func (m *Module) handleTimelineList(ctx context.Context, req ports.ActionRequest
 	if recID == "" {
 		return nil, fmt.Errorf("%w: recordId is required", domain.ErrValidation)
 	}
+	// The workflow record must be visible to the caller. With store-level tenancy a record of
+	// another tenant is ErrNotFound, so the timeline answers like a missing record.
+	if _, err := m.svc.GetRecord(ctx, req.Principal, req.DatasetID, m.profile.Stage.Collection, recID); err != nil {
+		return nil, err
+	}
 
 	var entries []TimelineEntry
 	for i, src := range m.profile.TimelineSources {
