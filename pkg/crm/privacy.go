@@ -470,6 +470,9 @@ func (m *Module) scrubRecord(ctx context.Context, datasetID string, rec domain.R
 		if m.privacy.store != nil {
 			next := rec
 			next.Data = cleaned
+			if err := domain.CheckTenantCollection(ctx, datasetID, rec.Collection); err != nil {
+				return err
+			}
 			if _, err := m.privacy.store.UpdateRecord(ctx, next, rec.Version); err != nil {
 				return err
 			}
@@ -680,6 +683,9 @@ func (w *PrivacyStore) scrubCopies(ctx context.Context, c *copyScrub) error {
 
 func (m *Module) getAny(ctx context.Context, datasetID, collection, id string) (domain.Record, error) {
 	if m.privacy.store != nil {
+		if err := domain.CheckTenantCollection(ctx, datasetID, collection); err != nil {
+			return domain.Record{}, err
+		}
 		return m.privacy.store.GetRecord(ctx, datasetID, collection, id)
 	}
 	return m.svc.GetRecord(ctx, domain.OfflinePrincipal{}, datasetID, collection, id)
@@ -747,6 +753,9 @@ func (m *Module) handleIntakePromote(ctx context.Context, req ports.ActionReques
 		}
 		var rec domain.Record
 		if m.privacy.store != nil {
+			if err := domain.CheckTenantCollection(txCtx, req.DatasetID, m.profile.Intake.SourceCollection); err != nil {
+				return err
+			}
 			rec, err = m.privacy.store.GetRecord(txCtx, req.DatasetID, m.profile.Intake.SourceCollection, id)
 		} else {
 			rec, err = m.svc.GetRecord(txCtx, req.Principal, req.DatasetID, m.profile.Intake.SourceCollection, id)
@@ -799,6 +808,9 @@ func (m *Module) ScrubExpiredIntake(ctx context.Context, datasetID string, now t
 		var rows []domain.Record
 		var err error
 		if m.privacy.store != nil {
+			if err := domain.CheckTenantCollection(txCtx, datasetID, in.SourceCollection); err != nil {
+				return err
+			}
 			rows, err = m.privacy.store.ListRecords(txCtx, datasetID, in.SourceCollection)
 		} else {
 			rows, err = m.svc.ListRecords(txCtx, admin, datasetID, in.SourceCollection)
@@ -875,6 +887,9 @@ func (m *Module) ScrubErasedContact(ctx context.Context, datasetID, collection, 
 		base.remember(data)
 		var rows []domain.Record
 		if m.privacy.store != nil {
+			if err := domain.CheckTenantCollection(txCtx, datasetID, in.SourceCollection); err != nil {
+				return err
+			}
 			rows, err = m.privacy.store.ListRecords(txCtx, datasetID, in.SourceCollection)
 		} else {
 			rows, err = m.svc.ListRecords(txCtx, domain.OfflinePrincipal{}, datasetID, in.SourceCollection)
