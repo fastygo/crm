@@ -142,7 +142,7 @@ func (m *Module) AttachStore(st ports.Store) {
 	m.privacy.store = st
 }
 
-// SetIntakeRetention sets how long un-promoted intake keeps personal data. Zero disables it.
+// SetIntakeRetention sets the default retention of un-promoted intake when CRM_INTAKE_RETENTION is unset. Zero disables it.
 func (m *Module) SetIntakeRetention(d time.Duration) error {
 	if d < 0 {
 		return fmt.Errorf("%w: intake retention cannot be negative", domain.ErrValidation)
@@ -153,7 +153,14 @@ func (m *Module) SetIntakeRetention(d time.Duration) error {
 }
 
 // IntakeRetention returns the effective retention for un-promoted intake.
+// CRM_INTAKE_RETENTION is the single environment setting and takes precedence
+// over programmatic defaults.
 func (m *Module) IntakeRetention() time.Duration {
+	if v := strings.TrimSpace(os.Getenv("CRM_INTAKE_RETENTION")); v != "" {
+		if d, err := ParseRetention(v); err == nil {
+			return d
+		}
+	}
 	if m.privacy.set {
 		return m.privacy.retention
 	}
@@ -163,12 +170,17 @@ func (m *Module) IntakeRetention() time.Duration {
 		}
 		return m.profile.Intake.Retention
 	}
+	return DefaultIntakeRetention
+}
+
+// ValidateIntakeRetention checks CRM_INTAKE_RETENTION before the host starts.
+func (m *Module) ValidateIntakeRetention() error {
 	if v := strings.TrimSpace(os.Getenv("CRM_INTAKE_RETENTION")); v != "" {
-		if d, err := ParseRetention(v); err == nil {
-			return d
+		if _, err := ParseRetention(v); err != nil {
+			return fmt.Errorf("CRM_INTAKE_RETENTION: %w", err)
 		}
 	}
-	return DefaultIntakeRetention
+	return nil
 }
 
 type scrubPolicy struct {
@@ -771,10 +783,8 @@ func (m *Module) ScrubExpiredIntake(ctx context.Context, datasetID string, now t
 	if in.SourceCollection == "" {
 		return res, nil
 	}
-	if v := strings.TrimSpace(os.Getenv("CRM_INTAKE_RETENTION")); v != "" && !m.privacy.set && in.Retention == 0 {
-		if _, err := ParseRetention(v); err != nil {
-			return res, err
-		}
+	if err := m.ValidateIntakeRetention(); err != nil {
+		return res, err
 	}
 	admin := domain.OfflinePrincipal{}
 	model, err := m.svc.DatasetModel(ctx, admin, datasetID)
