@@ -39,7 +39,7 @@ func (m *Module) handleIntakeBind(ctx context.Context, req ports.ActionRequest) 
 	return b, nil
 }
 
-func (m *Module) handleIntakePromote(ctx context.Context, req ports.ActionRequest) (any, error) {
+func (m *Module) promoteIntake(ctx context.Context, req ports.ActionRequest) (any, error) {
 	if strings.TrimSpace(m.profile.Intake.SourceCollection) == "" {
 		return nil, fmt.Errorf("%w: intake.sourceCollection is not configured in workflow profile", domain.ErrValidation)
 	}

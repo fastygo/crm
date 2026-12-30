@@ -3,6 +3,7 @@ package crm
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/fastygo/server/pkg/domain"
 )
@@ -22,6 +23,7 @@ type IntakeMapping struct {
 	DedupeFallbackField  string            // defaults to "name"
 	TargetDedupeRefField string            // optional: field on target holding dedupe record ID
 	FieldMap             map[string]string // target field -> source field
+	Retention            time.Duration     // un-promoted intake retention; 0 = CRM_INTAKE_RETENTION or 30 days, negative disables
 }
 
 // StageMapping maps stage transitions and stale scans onto any Entity v3 collection.

@@ -29,6 +29,7 @@ type Module struct {
 	profile         WorkflowProfile
 	pipelines       map[string]Pipeline
 	defaultPipeline string
+	privacy         privacyState
 }
 
 // NewModule constructs a schema-agnostic CRM workflow module driven entirely by WorkflowProfile.
@@ -67,6 +68,7 @@ func (m *Module) Actions() map[string]ports.ActionHandler {
 	return map[string]ports.ActionHandler{
 		"intake.bind":      m.handleIntakeBind,
 		"intake.promote":   m.handleIntakePromote,
+		"intake.scrub":     m.handleIntakeScrub,
 		"stage.transition": m.handleStageTransition,
 		"stale.scan":       m.handleStaleScan,
 		"timeline.list":    m.handleTimelineList,
@@ -77,6 +79,7 @@ func (m *Module) ActionCapabilities() map[string]domain.Capability {
 	return map[string]domain.Capability{
 		"intake.bind":      domain.CapSchemaWrite,
 		"intake.promote":   domain.CapRecordsWrite,
+		"intake.scrub":     domain.CapSchemaWrite,
 		"stage.transition": domain.CapRecordsWrite,
 		"stale.scan":       domain.CapRecordsRead,
 		"timeline.list":    domain.CapRecordsRead,
