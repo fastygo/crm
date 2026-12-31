@@ -10,7 +10,7 @@ CRM deployments vary widely: a solo site owner pulling leads from multiple websi
 
 ## Decision
 
-`fastygo/crm` is a **pure Go, UI-agnostic, schema-driven CRM domain module** built on top of `fastygo/server` and `smarty-cab/entity` (Entity v3).
+`fastygo/crm` is a **pure Go, UI-agnostic, schema-driven CRM domain module** built on top of `fastygo/server` and `fastygo/entity` (Entity v3).
 
 ### 1. Supported CRM Topologies (Zero Core Forking)
 

@@ -1,6 +1,6 @@
 # .project — fastygo/crm
 
-Architecture Decision Records (ADRs) and Service Level Objectives (SLOs) for `fastygo/crm`: the headless, UI-agnostic, brand-agnostic CRM domain pack built on `fastygo/server` and Entity v3 (`smarty-cab/entity`).
+Architecture Decision Records (ADRs) and Service Level Objectives (SLOs) for `fastygo/crm`: the headless, UI-agnostic, brand-agnostic CRM domain pack built on `fastygo/server` and Entity v3 (`fastygo/entity`).
 
 ## Index
 
