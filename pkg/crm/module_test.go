@@ -173,9 +173,12 @@ func TestSalesPresetLifecycleAndPIIBoundary(t *testing.T) {
 	}
 
 	// 7. MCP PII redaction boundary.
-	mcpHandler := mcp.NewHandler(svc, func(r *http.Request) domain.Principal {
+	mcpHandler, err := mcp.NewHandlerWithTools(svc, func(r *http.Request) domain.Principal {
 		return domain.NewTokenPrincipal("ai-agent", domain.CapRecordsRead)
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"records.list","arguments":{"datasetId":"ds_test","collection":"contacts"}}}`
 	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(body))
 	rec := httptest.NewRecorder()
