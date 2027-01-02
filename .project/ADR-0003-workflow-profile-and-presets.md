@@ -6,7 +6,7 @@
 
 ## Context
 
-Hardcoding sales-specific collection names (`intake`, `contacts`, `deals`, `activities`, `tasks`, `audit_log`) and field names (`dealId`, `contactId`, `promotedDealId`) inside `pkg/crm` couples the domain engine to a single AmoCRM-style sales model and breaks ADR-0001 for support ticket desks, agency project trackers, or lightweight webmaster inboxes.
+Hardcoding sales-specific collection names (`intake`, `contacts`, `deals`, `activities`, `tasks`, `audit_log`) and field names (`dealId`, `contactId`, `promotedDealId`) inside `pkg/crm` couples the domain engine to a single sales model typical of a sales CRM and breaks ADR-0001 for support ticket desks, agency project trackers, or lightweight webmaster inboxes.
 
 ## Decision
 

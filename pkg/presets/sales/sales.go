@@ -15,7 +15,7 @@ const (
 	CollectionAuditLog   = "audit_log"
 )
 
-// EntityModel returns an optional AmoCRM-style sales Entity v3 schema with explicit PII markers.
+// EntityModel returns an optional Entity v3 schema for a typical sales CRM with explicit PII markers.
 func EntityModel() json.RawMessage {
 	return json.RawMessage(`{
   "$schema": "urn:smarty-cab:entity:3",

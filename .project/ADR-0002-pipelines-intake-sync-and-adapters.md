@@ -30,9 +30,9 @@ Real-world CRM workflows (distilled from operational references such as multi-si
 ### 4. External Adapter Ports (Open/Closed)
 
 - Core CRM defines narrow adapter interfaces without bundling vendor SDKs:
-  - `ChannelAdapter` (e.g. Telegram bot, email/SMTP/Resend)
+  - `ChannelAdapter` (e.g. messaging bot, email via SMTP or an email API)
   - `DocumentRenderer` (e.g. template-based contract/invoice export)
-  - `ExternalCrmAdapter` (e.g. optional EspoCRM or external API bridge)
+  - `ExternalCrmAdapter` (e.g. optional external CRM or external API bridge)
 
 ### 5. PII & Capability Governance
 

@@ -17,7 +17,7 @@ Service Level Objectives, measurable SLIs, and verification gates for `fastygo/c
 - **Zero Lost Intake Submissions:** 100% of schema-valid `MutationBinding` requests commit durably before returning `201`/`200`; duplicate `idempotencyKey` deliveries create 0 duplicates.
 - **Zero Silent Sync Overwrites:** 100% of conflicting `version` updates during pull/push sync surface explicit conflict records rather than silently overwriting data.
 - **Schema Fingerprint Guard:** 100% of sync attempts with mismatched Entity v3 `3:<sha256>` fingerprints fail closed before modifying local or remote state.
-- **Non-Blocking Automations:** 0 external adapter failures (Telegram/email/webhook timeout) cause synchronous stage-transition commits to fail or roll back.
+- **Non-Blocking Automations:** 0 external adapter failures (messaging/email/webhook timeout) cause synchronous stage-transition commits to fail or roll back.
 - **Timeline Completeness:** 100% of stage transitions and intake conversions atomically append an immutable timeline event in the same transaction.
 
 ## 3. Privacy & Security Objectives

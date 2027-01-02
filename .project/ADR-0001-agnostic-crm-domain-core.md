@@ -6,7 +6,7 @@
 
 ## Context
 
-CRM deployments vary widely: a solo site owner pulling leads from multiple websites into an offline SQLite database, a sales team running AmoCRM-style multi-stage pipelines on a shared PostgreSQL server, or a webmaster managing contacts, projects, invoices, and support tickets across several cabinets. Hardcoding a single `Lead` struct or `/api/v1/leads` route breaks this flexibility.
+CRM deployments vary widely: a solo site owner pulling leads from multiple websites into an offline SQLite database, a sales team running multi-stage pipelines typical of a sales CRM on a shared PostgreSQL server, or a webmaster managing contacts, projects, invoices, and support tickets across several cabinets. Hardcoding a single `Lead` struct or `/api/v1/leads` route breaks this flexibility.
 
 ## Decision
 
