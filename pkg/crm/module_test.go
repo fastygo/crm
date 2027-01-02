@@ -182,7 +182,7 @@ func TestSalesPresetLifecycleAndPIIBoundary(t *testing.T) {
 	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"records.list","arguments":{"datasetId":"ds_test","collection":"contacts"}}}`
 	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(body))
 	rec := httptest.NewRecorder()
-	mcpHandler.ServeHTTP(rec, req)
+	mcpHandler.ServeHTTP(deadlineRecorder{rec}, req)
 	if bytes.Contains(rec.Body.Bytes(), []byte("alice@example.com")) || bytes.Contains(rec.Body.Bytes(), []byte("+49111222333")) {
 		t.Fatalf("PII leaked through MCP without CapPIIRead: %s", rec.Body.String())
 	}
@@ -277,3 +277,12 @@ func TestNewModuleValidatesProfile(t *testing.T) {
 		t.Fatalf("expected ErrValidation for empty profile, got %v", err)
 	}
 }
+
+// deadlineRecorder adds read deadline support to an in-memory test response.
+type deadlineRecorder struct {
+	http.ResponseWriter
+}
+
+func (deadlineRecorder) SetReadDeadline(time.Time) error { return nil }
+
+func (w deadlineRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
